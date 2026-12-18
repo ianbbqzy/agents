@@ -646,3 +646,28 @@ async def test_idle_drain_closes_socket_and_ignores_unrelated_status():
         assert tts._get_connection() is not conn
     finally:
         await tts.aclose()
+
+
+async def test_provider_shutdown_closes_draining_and_replacement_connections():
+    old_ws, new_ws = _FakeWS(), _FakeWS()
+    tts = _tts_with_ws_connect(AsyncMock(side_effect=[old_ws, new_ws]))
+    conn = tts._get_connection()
+    first, done = conn.create_context(MagicMock(), tts._opts)
+    _, pending = conn.create_context(MagicMock(), tts._opts)
+    try:
+        await conn.connect(5.0)
+        old_ws.drain("2030-01-02T03:04:05Z")
+        # The first context's reply confirms the receive loop processed the notice.
+        old_ws.result(contextId=first, contextClosed={})
+        await asyncio.wait_for(done, 1)
+        replacement = tts._get_connection()
+        assert replacement is not conn
+        await replacement.connect(5.0)
+        assert not old_ws.close_calls
+        assert not pending.done()
+    finally:
+        await tts.aclose()
+
+    assert old_ws.close_calls
+    assert new_ws.close_calls
+    assert pending.cancelled()
